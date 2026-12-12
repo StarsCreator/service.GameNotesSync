@@ -456,7 +456,7 @@ def create_note(game: SteamGame, details: GameDetails | None) -> Path | None:
 
     # Ручные поля (заполняются позже)
     lines.extend([
-        "status:",
+        "game_status:",
         "rating:",
         "platform:",
     ])
