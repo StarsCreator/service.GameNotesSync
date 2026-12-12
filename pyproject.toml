@@ -1,0 +1,26 @@
+[project]
+name = "services-game-notes-sync"
+version = "0.1.0"
+description = "Синхронизация заметок об играх на основе данных Steam API"
+requires-python = ">=3.12"
+
+dependencies = [
+    "requests>=2.32",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.9",
+]
+
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.backends._legacy:_Backend"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
