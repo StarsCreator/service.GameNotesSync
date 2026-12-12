@@ -18,6 +18,7 @@ import os
 import re
 import time
 import subprocess
+import sys
 from datetime import datetime
 from pathlib import Path
 from dataclasses import dataclass
@@ -491,6 +492,20 @@ def git_commit_push(repo_dir: Path, message: str) -> bool:
     return True
 
 
+
+def _notify(title: str, message: str) -> None:
+    """Отправить системное уведомление через notify-send."""
+    try:
+        subprocess.run(
+            ["notify-send", "--app-icon=software-update-available", title, message],
+            check=False,
+            capture_output=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass  # notify не критичен — молча пропускаем
+
+
 # ── Main ────────────────────────────────────────────────────────
 def build_steamid_index(games_dir: Path) -> dict[str, Path]:
     """Построить индекс steamId → путь к файлу за один проход."""
@@ -506,7 +521,21 @@ def main():
     updated_files = []
     created_files = []
 
-    print(f"Загрузка игр для Steam ID {STEAM_ID}...")
+    # ── Git pull: подтянуть ручные данные с сервера/ПК ──
+    repo_dir = GAMES_DIR.parent.parent  # content/games → repo root
+    print("Git: подтягивание актуальных данных...")
+    pull_result = subprocess.run(
+        ["git", "pull", "--rebase", "origin", "main"],
+        cwd=repo_dir, capture_output=True, text=True, timeout=30,
+    )
+    if pull_result.returncode != 0:
+        print(f"Git pull failed:\n{pull_result.stderr.strip()}")
+        _notify("GameNotesSync — ошибка", f"git pull не прошёл:\n{pull_result.stderr.strip()[:200]}")
+        sys.exit(1)
+    print(f"Git pull: {pull_result.stdout.strip().splitlines()[-1] if pull_result.stdout else 'up-to-date'}")
+
+    _notify("GameNotesSync — старт", "Синхронизация начата")
+    print("Загрузка игр для Steam ID {STEAM_ID}...")
     games = get_owned_games(STEAM_ID)
     if not games:
         print("Не удалось получить список игр. Выход.")
@@ -630,6 +659,12 @@ def main():
             print(f"Git: {len(changes)} файлов в staging.")
     else:
         print("\nИзменений нет.")
+
+    # ── Нотификация о завершении ──
+    summary_lines = [f"Обновлено: {len(updated_files)}, создано: {len(created_files)}"]
+    if store_error_count > 0 or spy_error_count > 0:
+        summary_lines.append(f"Ошибок Store API: {store_error_count}, SteamSpy: {spy_error_count}")
+    _notify("GameNotesSync — готово", "\n".join(summary_lines))
 
 
 if __name__ == "__main__":
