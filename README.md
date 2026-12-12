@@ -25,14 +25,14 @@ services.GameNotesSync/
 
 ## Конфигурация
 
-| Переменная | Значение | Описание |
-|---|---|---|
-| `GAMES_DIR` | `~/Code/repos/mrlionalex.github.io/content/games` | Папка игровых заметок |
-| `COVERS_DIR` | `.../quartz/static/games/covers` | Папка обложек (app_id.jpg) |
-| `STEAM_TOKEN` | из `.env` | Токен Steam Web API |
-| `STEAM_ID` | из `.env` | 64-bit Steam ID аккаунта |
-| `MIN_PLAYTIME_MINUTES` | `30` | Минимальный порог для inclusion |
-| `REQUEST_DELAY` | `2.0` сек | Задержка между запросами к API |
+| Переменная | Описание |
+|---|---|
+| `GAMES_DIR` | Папка игровых заметок |
+| `COVERS_DIR` | Папка обложек (app_id.jpg) |
+| `STEAM_TOKEN` | Токен Steam Web API |
+| `STEAM_ID` | 64-bit Steam ID аккаунта |
+| `MIN_PLAYTIME_MINUTES` | Минимальный порог для фильтрации по длительности игр |
+| `REQUEST_DELAY` | Задержка между запросами к API |
 
 ## Зависимости
 
@@ -54,35 +54,6 @@ python3 -u src/updater.py 2>&1 | tee sync.log
 python3 -m pytest tests/ -v
 ```
 
-## Логика создания/обновления
-
-| Сценарий | Результат |
-|---|---|
-| Store OK + Spy OK | Полная заметка (описание, теги, жанры) |
-| Store OK + Spy ошибка | Описание без тегов/жанров |
-| **Store ошибка** | **Пропуск** (не создаём) |
-
-## Формат игровых заметок
-
-```yaml
----
-title: "Название игры"
-created: 2025-08-03 08:00
-updated: 2026-12-12T06:25
-type: Game
-draft: true
-playtime: 142.5
-last_played: 2025-08-03
-positive: 79647
-negative: 14204
-release_date: 2023-11-07
-cover: /static/games/covers/219640.jpg
----
-
-## Описание
-<short_description из Steam Store API>
-```
-
 ## Тесты
 
 37 unit-тестов, покрывают основные компоненты:
@@ -99,9 +70,9 @@ cover: /static/games/covers/219640.jpg
 |---|---|
 | `GetOwnedGames` | Список игр + playtime |
 | `ISteamPlayerSchema/v0.1.0` | Название, разработчик |
-| Store API (`/api/appdetails`) | Описание, release_date |
+| Store API (`/api/appdetails`) | Описание, Дата выхода |
 | SteamSpy API | Жанры, теги, positive/negative |
 
 ## Лицензия
 
-MIT (или твоя) — для личного использования.
+MIT
