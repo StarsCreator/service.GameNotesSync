@@ -323,3 +323,25 @@ class TestGameDetails:
         assert gd.short_description == "Описание игры"
         assert len(gd.genre) == 2
         assert gd.positive == 1500
+
+
+class TestUpdateFrontmatterRegression:
+    """Регрессия: замена только в frontmatter, не во всех одинаковых строках."""
+
+    def test_same_line_in_body_untouched(self, tmp_path):
+        md = tmp_path / "dup.md"
+        md.write_text("""---
+title: Test Game
+playtime: 45.0
+---
+
+## Описание
+Упоминание playtime: 45.0 в тексте должно остаться.
+""", encoding="utf-8")
+
+        changed = update_frontmatter(md, {"playtime": "50.0"})
+        assert changed is True
+
+        text = md.read_text(encoding="utf-8")
+        assert text.count("playtime: 50.0") == 1  # только frontmatter
+        assert "Упоминание playtime: 45.0 в тексте" in text  # тело не тронуто

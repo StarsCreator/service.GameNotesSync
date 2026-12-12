@@ -18,7 +18,7 @@ GetOwnedGames(steam_id) → фильтрация (is_game, has_played, playtime�
 ```
 services.GameNotesSync/
 ├── src/updater.py         # основной скрипт (~600 строк)
-├── tests/test_updater.py  # unit-тесты (37 тестов)
+├── tests/test_updater.py  # unit-тесты (38 тестов)
 ├── pyproject.toml         # зависимости и настройки pytest/ruff
 └── .env                  # чувствительные данные (в .gitignore)
 ```
@@ -27,36 +27,39 @@ services.GameNotesSync/
 
 | Переменная | Описание |
 |---|---|
-| `GAMES_DIR` | Папка игровых заметок |
-| `COVERS_DIR` | Папка обложек (app_id.jpg) |
+| `GAMES_DIR` | Папка игровых заметок, поддерживает `~` |
+| `COVERS_DIR` | Папка обложек, app_id.jpg, поддерживает `~` |
 | `STEAM_TOKEN` | Токен Steam Web API |
 | `STEAM_ID` | 64-bit Steam ID аккаунта |
-| `MIN_PLAYTIME_MINUTES` | Минимальный порог для фильтрации по длительности игр |
-| `REQUEST_DELAY` | Задержка между запросами к API |
+| `MIN_PLAYTIME_MINUTES` | Минимальный порог для фильтрации по длительности игр (по умолчанию 30) |
+| `REQUEST_DELAY` | Задержка между запросами к API, сек (по умолчанию 2.0) |
 
 ## Зависимости
 
 - **Python** ≥ 3.12
 - **requests** — HTTP к Steam API и SteamSpy
-- **python-dotenv** — загрузка `.env`
+- **python-dotenv** — загрузка `.env` (`load_dotenv()`; использует и conftest в тестах)
 - Dev: `pytest`, `ruff`
 
 ## Использование
 
+Скрипт использует `requests` и `dotenv`, поэтому нужен venv с установленными зависимостями:
+
 ```bash
-# Установка зависимостей
-pip install -e .
+# Установка зависимостей (один раз)
+python3 -m venv .venv
+.venv/bin/pip install requests python-dotenv pytest
 
-# Запуск (с логом)
-python3 -u src/updater.py 2>&1 | tee sync.log
+# Запуск (с логом) — из src/, т.к. там лежит updater.py
+cd src && ../.venv/bin/python -u updater.py 2>&1 | tee ../sync.log
 
-# Тесты
-python3 -m pytest tests/ -v
+# Тесты — из корня репозитория
+../.venv/bin/python -m pytest tests/ -v
 ```
 
 ## Тесты
 
-37 unit-тестов, покрывают основные компоненты:
+38 unit-тестов, покрывают основные компоненты:
 - `SteamGame` — DTO для игровых данных
 - `normalize_tag()` — нормализация тегов
 - `sanitize_filename()` — безопасные имена файлов

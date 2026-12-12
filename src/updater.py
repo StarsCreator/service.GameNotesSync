@@ -27,20 +27,39 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 # ── Конфигурация ──────────────────────────────────────────────
-GAMES_DIR = Path.home() / "Code/repos/mrlionalex.github.io/content/games"
-COVERS_DIR = Path.home() / "Code/repos/mrlionalex.github.io/quartz/static/games/covers"
-STEAM_API_URL = "https://api.steampowered.com/"
-
-# ── Загружаем .env ────────────────────────────────────────────────
+# ── Загружаем .env (до чтения путей — они обязаны прийти оттуда) ────
 from dotenv import load_dotenv
 load_dotenv()
 
-STEAM_TOKEN = os.getenv("STEAM_TOKEN", "")
-STEAM_ID = int(os.getenv("STEAM_ID", "0"))
-MIN_PLAYTIME_MINUTES = 30
+
+def _require_env(name: str) -> str:
+    """Обязательная переменная из окружения/.env. Падает, если не задана."""
+    value = os.getenv(name, "")
+    if not value.strip():
+        raise RuntimeError(
+            f"{name} не задана. Укажи её в .env (рядом с репо) "
+            f"или экспортируй в окружение."
+        )
+    return value.strip()
+
+
+def _resolve_path(raw: str) -> Path:
+    """Разрешить путь из env: ~ → $HOME, иначе абсолютный/относительный как есть."""
+    p = Path(raw).expanduser()
+    return p if p.is_absolute() else Path.home() / p
+
+
+GAMES_DIR = _resolve_path(_require_env("GAMES_DIR"))
+COVERS_DIR = _resolve_path(_require_env("COVERS_DIR"))
+STEAM_API_URL = "https://api.steampowered.com/"
+
+STEAM_TOKEN = _require_env("STEAM_TOKEN")
+STEAM_ID = int(_require_env("STEAM_ID"))
+
+MIN_PLAYTIME_MINUTES = int(os.getenv("MIN_PLAYTIME_MINUTES", "30"))
 
 # Задержка между запросами к Steam API / SteamSpy (сек)
-REQUEST_DELAY = 2.0
+REQUEST_DELAY = float(os.getenv("REQUEST_DELAY", "2.0"))
 
 # Эвристика по имени — фильтруем obvious non-games
 NON_GAME_NAME_PATTERNS = re.compile(
@@ -126,20 +145,26 @@ class GameDetails:
 def get_owned_games(steam_id: str) -> list[SteamGame]:
     """GetOwnedGames/v0001 — список игр с playtime."""
     url = (f"{STEAM_API_URL}IPlayerService/GetOwnedGames/v0001/"
-           f"?key={STEAM_TOKEN}&format=json&include_appinfo=1"
-           f"&include_played_free_games=1&steamid={steam_id}")
+           f"?key={STEAM_TOKEN}&format=json&include_appinfo=1&include_played_free_games=1&steamid={steam_id}")
 
     try:
         resp = SESSION.get(url, timeout=60)
         resp.raise_for_status()
     except requests.exceptions.RequestException as e:
         print(f"  Ошибка запроса GetOwnedGames: {e}")
-        # Fallback — прямой вызов без сессии (иногда помогает при проблемах с keep-alive)
-        try:
-            resp = requests.get(url, timeout=60, headers=HEADERS)
-            resp.raise_for_status()
-        except Exception as e2:
-            print(f"  Fallback тоже не сработал: {e2}")
+        # Fallback при блокировке IP — чистый requests без сессии.
+        fallbacks = [("без сессии", {})]
+        resp = None
+        for label, kwargs in fallbacks:
+            try:
+                print(f"  Fallback ({label})...")
+                r = requests.get(url, timeout=60, headers=HEADERS, **kwargs)
+                r.raise_for_status()
+                resp = r
+                break
+            except Exception as e2:
+                print(f"  Fallback ({label}): {e2}")
+        if resp is None:
             return []
 
     data = resp.json()
@@ -307,7 +332,8 @@ def update_frontmatter(path: Path, updates: dict[str, str]) -> bool:
             old_line = match.group(0)
             new_line = f"{match.group(1)} {value}"
             if old_line != new_line:
-                text = text.replace(old_line, new_line)
+                # Заменяем только это совпадение (не все одинаковые строки в файле)
+                text = text[:match.start()] + new_line + text[match.end():]
                 changed = True
 
     if changed:
@@ -451,7 +477,7 @@ def create_note(game: SteamGame, details: GameDetails | None) -> Path | None:
 
 # ── Git ─────────────────────────────────────────────────────────
 def git_commit_push(repo_dir: Path, message: str) -> bool:
-    """git add + commit + push. Вернуть True если были изменения."""
+    """git add. True если есть изменения в staging."""
     subprocess.run(["git", "add", "."], cwd=repo_dir, check=True)
     result = subprocess.run(
         ["git", "diff", "--cached", "--quiet"],
@@ -460,8 +486,8 @@ def git_commit_push(repo_dir: Path, message: str) -> bool:
     if result.returncode == 0:  # нет изменений
         return False
 
-    #subprocess.run(["git", "commit", "-m", message], cwd=repo_dir, check=True)
-    #subprocess.run(["git", "push"], cwd=repo_dir, check=True)
+    subprocess.run(["git", "commit", "-m", message], cwd=repo_dir, check=True)
+    subprocess.run(["git", "push"], cwd=repo_dir, check=True)
     return True
 
 
@@ -595,9 +621,13 @@ def main():
         print(f"Ошибок Store API: {store_error_count}, SteamSpy: {spy_error_count}")
 
     if total_changes > 0:
+        changes = updated_files + created_files
         repo_dir = GAMES_DIR.parent.parent  # content/games → repo root
-        git_commit_push(repo_dir, f"chore(games): обновлено {len(updated_files)}, создано {len(created_files)} заметок")
-        print("Git: закоммичено и отправлено.")
+        committed = git_commit_push(repo_dir, f"chore(games): обновлено {len(updated_files)}, создано {len(created_files)} заметок")
+        if committed:
+            print("Git: закоммичено и отправлено.")
+        else:
+            print(f"Git: {len(changes)} файлов в staging.")
     else:
         print("\nИзменений нет.")
 
