@@ -68,10 +68,10 @@ python3 -m pytest tests/ -v
 
 | Endpoint | Что получает |
 |---|---|
-| `GetOwnedGames` | Список игр + playtime |
+| `GetOwnedGames` | Список игр и игровое время |
 | `ISteamPlayerSchema/v0.1.0` | Название, разработчик |
 | Store API (`/api/appdetails`) | Описание, Дата выхода |
-| SteamSpy API | Жанры, теги, positive/negative |
+| SteamSpy API | Жанры, теги, количество позитивных и негативных отзывов |
 
 ## Лицензия
 
