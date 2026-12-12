@@ -535,7 +535,7 @@ def main():
     print(f"Git pull: {pull_result.stdout.strip().splitlines()[-1] if pull_result.stdout else 'up-to-date'}")
 
     _notify("GameNotesSync — старт", "Синхронизация начата")
-    print("Загрузка игр для Steam ID {STEAM_ID}...")
+    print(f"Загрузка игр для Steam ID {STEAM_ID}...")
     games = get_owned_games(STEAM_ID)
     if not games:
         print("Не удалось получить список игр. Выход.")
