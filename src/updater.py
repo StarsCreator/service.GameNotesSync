@@ -168,7 +168,11 @@ def get_owned_games(steam_id: str) -> list[SteamGame]:
         if resp is None:
             return []
 
-    data = resp.json()
+    try:
+        data = resp.json()
+    except requests.exceptions.JSONDecodeError:
+        print(f"  GetOwnedGames: некорректный JSON, пропуск")
+        return []
     games_raw = data.get("response", {}).get("games", [])
     return [
         SteamGame(
@@ -192,7 +196,11 @@ def get_game_description(app_id: int, counter: str = "") -> GameDetails | None:
         print(f"{counter} Store: error")
         return None
 
-    data = resp.json()
+    try:
+        data = resp.json()
+    except requests.exceptions.JSONDecodeError:
+        print(f"{counter} Store: некорректный JSON, пропуск")
+        return None
     entry = data.get(str(app_id))
     if not entry or not entry.get("success"):
         return None
@@ -222,7 +230,11 @@ def get_steamspy_details(app_id: int, counter: str = "") -> GameDetails | None:
         print(f"{counter} Spy: error")
         return None
 
-    data = resp.json()
+    try:
+        data = resp.json()
+    except requests.exceptions.JSONDecodeError:
+        print(f"{counter} Spy: некорректный JSON, пропуск")
+        return None
     
     # Жанры — строка "Action, Adventure, Indie, ..." → split по запятой
     genre_str = data.get("genre", "") or ""
