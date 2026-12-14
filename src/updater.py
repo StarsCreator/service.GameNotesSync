@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """
-Обновление и создание заметок об играх на основе данных Steam API.
+Обновление заметок об играх на основе данных Steam API.
 
 Логика:
-  1. Получить список игр из GetOwnedGames (один пользователь)
-  2. Для каждой игры с playtime > MIN_PLAYTIME:
-     - отфильтровать DLC / приложения типа MovieAvi, SoundPad и т.п.
-     - пропустить если last_played == 0 или playtime_forever == 0
-     - найти соответствующий .md по steamId
-       - есть → обновить playtime, last_played, updated, positive/negative
-       - нет → создать новый (draft: true)
+  1. git pull --rebase (актуальные данные с сервера/ПК)
+  2. Один запрос GetOwnedGames → карта app_id → (playtime, last_played)
+  3. Проход по существующим заметкам с draft: false:
+     - playtime / last_played из карты библиотеки (если игра есть)
+     - positive / negative из SteamSpy
+     - обложка из CDN Steam
+     - updated: timestamp при изменениях
+  4. git commit + push
 
-Задержки между запросами — как в .NET проекте (Task.Delay 3s).
+Задержки между запросами — REQUEST_DELAY из .env.
 """
 
 import os
@@ -57,18 +58,8 @@ STEAM_API_URL = "https://api.steampowered.com/"
 STEAM_TOKEN = _require_env("STEAM_TOKEN")
 STEAM_ID = int(_require_env("STEAM_ID"))
 
-MIN_PLAYTIME_MINUTES = int(os.getenv("MIN_PLAYTIME_MINUTES", "30"))
-
 # Задержка между запросами к Steam API / SteamSpy (сек)
 REQUEST_DELAY = float(os.getenv("REQUEST_DELAY", "2.0"))
-
-# Эвристика по имени — фильтруем obvious non-games
-NON_GAME_NAME_PATTERNS = re.compile(
-    r"(MovieAvi|SoundPad|DesktopPlayer|SteamTV|VRacer|"
-    r"ValidateTool|ContentBuilder|Tools|SDK|"
-    r"Dedicated Server|Editor|Benchmark)",
-    re.IGNORECASE,
-)
 
 
 HEADERS = {
@@ -118,26 +109,10 @@ class SteamGame:
     playtime_forever: int          # минуты
     rtime_last_played: int         # unix timestamp
 
-    @property
-    def is_game(self) -> bool:
-        """Эвристика: не DLC, не медиа-плеер и т.п."""
-        if NON_GAME_NAME_PATTERNS.search(self.name):
-            return False
-        return True
-
-    @property
-    def has_played(self) -> bool:
-        """Есть ли реальная сессия?"""
-        return self.rtime_last_played > 0 and self.playtime_forever > 0
-
 
 @dataclass
 class GameDetails:
-    """Обогащённая информация из Store API + SteamSpy."""
-    short_description: str = ""
-    release_date: str = ""         # YYYY-MM-DD
-    genre: list[str] | None = None  # жанры с большой буквы
-    tags: list[str] | None = None   # первые 10 тегов (normalized)
+    """Рейтинг из SteamSpy (только positive/negative)."""
     positive: int = 0
     negative: int = 0
 
@@ -185,42 +160,8 @@ def get_owned_games(steam_id: str) -> list[SteamGame]:
     ]
 
 
-def get_game_description(app_id: int, counter: str = "") -> GameDetails | None:
-    """Store API appdetails — описание, жанры, дата релиза."""
-    url = f"https://store.steampowered.com/api/appdetails?appids={app_id}&l=russian&filters=basic,genres,release_date"
-
-    try:
-        resp = SESSION.get(url, timeout=30)
-        resp.raise_for_status()
-    except requests.exceptions.RequestException:
-        print(f"{counter} Store: error")
-        return None
-
-    try:
-        data = resp.json()
-    except requests.exceptions.JSONDecodeError:
-        print(f"{counter} Store: некорректный JSON, пропуск")
-        return None
-    entry = data.get(str(app_id))
-    if not entry or not entry.get("success"):
-        return None
-
-    details_data = entry.get("data", {})
-    release_str = ""
-    rd = details_data.get("release_date")
-    if isinstance(rd, dict):
-        release_str = rd.get("date", "")
-    elif isinstance(rd, str):
-        release_str = rd
-
-    return GameDetails(
-        short_description=details_data.get("short_description", "") or "",
-        release_date=release_str,
-    )
-
-
 def get_steamspy_details(app_id: int, counter: str = "") -> GameDetails | None:
-    """SteamSpy — теги (первые 10), жанры, positive/negative."""
+    """SteamSpy — positive/negative."""
     url = f"https://steamspy.com/api.php?request=appdetails&appid={app_id}"
 
     try:
@@ -236,18 +177,8 @@ def get_steamspy_details(app_id: int, counter: str = "") -> GameDetails | None:
         print(f"{counter} Spy: некорректный JSON, пропуск")
         return None
     
-    # Жанры — строка "Action, Adventure, Indie, ..." → split по запятой
-    genre_str = data.get("genre", "") or ""
-    genres = [g.strip().capitalize() for g in genre_str.split(",") if g.strip()]
-
-    tags_raw = data.get("tags", {}) or {}
-    # Сортируем по количеству упоминаний, берём первые 10
-    sorted_tags = sorted(tags_raw.items(), key=lambda x: x[1], reverse=True)
-    top_10 = [normalize_tag(k) for k, v in sorted_tags[:10] if normalize_tag(k)]
-
+    # Нужен только рейтинг — жанры/теги больше не парсятся
     return GameDetails(
-        genre=genres if genres else None,
-        tags=top_10 if top_10 else None,
         positive=data.get("positive", 0),
         negative=data.get("negative", 0),
     )
@@ -292,17 +223,6 @@ def download_cover(app_id: int) -> tuple[str, Path | None]:
         return "error", None
 
 
-def normalize_tag(tag: str) -> str:
-    """Нормализация тега: lowercase, пробелы → без спецсимволов."""
-    t = tag.strip().lower()
-    # Заменяем пробелы на подчёркивания
-    t = re.sub(r"\s+", "_", t)
-    # Убираем всё кроме букв, цифр и _
-    t = re.sub(r"[^a-z0-9_]", "", t)
-    # Убираем дублирующиеся _
-    t = re.sub(r"_+", "_", t).strip("_")
-    return t
-
 
 # ── Парсинг / обновление frontmatter ───────────────────────────
 def parse_frontmatter(path: Path) -> dict | None:
@@ -330,9 +250,6 @@ def parse_frontmatter(path: Path) -> dict | None:
     return result
 
 
-
-
-
 def update_frontmatter(path: Path, updates: dict[str, str]) -> bool:
     """Обновить конкретные поля в frontmatter. Вернуть True если были изменения."""
     text = path.read_text(encoding="utf-8")
@@ -355,140 +272,7 @@ def update_frontmatter(path: Path, updates: dict[str, str]) -> bool:
     return changed
 
 
-def sanitize_filename(name: str) -> str:
-    """Санитизация имени файла."""
-    invalid = set('\\/:*?"<>|#^[]')
-    sb = []
-    for ch in name:
-        if ch not in invalid:
-            sb.append(ch)
-    result = re.sub(r"\s+", " ", "".join(sb)).strip()
-    return result or str(name)
-
-
-def normalize_release_date(date_str: str) -> str:
-    """Нормализовать дату релиза к YYYY-MM-DD.
-    
-    Steam API возвращает разные форматы:
-      - "2012-05-07" (уже норм)
-      - "7 мая. 2012 г." (русский формат из Store API)
-      - "" или None (пропускаем)
-    """
-    if not date_str or not date_str.strip():
-        return ""
-    
-    # Уже YYYY-MM-DD?
-    if re.match(r"^\d{4}-\d{2}-\d{2}$", date_str):
-        return date_str
-    
-    # Русский формат: "7 мая. 2012 г." или "13 ноя. 2009 г."
-    stripped = date_str.strip()
-    m = re.search(r"(\d{1,2})\s*([а-я]+)\.?\s*(\d{4})", stripped)
-    if not m:
-        return date_str  # не смогли распарсить — оставляем как есть
-    
-    day, month_raw, year = m.groups()
-    
-    # Месяцы по первым буквам
-    MONTHS_RU = {
-        # Полные формы (первые 5+ букв)
-        'январ': '01', 'феврал': '02', 'март': '03', 'апрел': '04',
-        'май': '05', 'мая': '05', 'июн': '06', 'июл': '07',
-        'август': '08', 'сентябр': '09', 'октябр': '10', 
-        'ноябр': '11', 'декабр': '12',
-        # Короткие формы (Store API сокращает)
-        'янв': '01', 'фев': '02', 'мар': '03', 'апр': '04',
-        'июн': '06', 'июл': '07', 'авг': '08', 'сент': '09',
-        'окт': '10', 'ноя': '11', 'дек': '12',
-    }
-    
-    for key, val in MONTHS_RU.items():
-        # Проверяем в обе стороны: 'сен' может быть префиксом 'сентябр'
-        if month_raw.startswith(key) or key.startswith(month_raw):
-            return f"{year}-{val}-{day.zfill(2)}"
-    
-    return date_str  # не нашли месяц — оставляем как есть
-
-
-def create_note(game: SteamGame, details: GameDetails | None) -> Path | None:
-    """Создать новую заметку для игры."""
-    filename = sanitize_filename(game.name) + ".md"
-    full_path = GAMES_DIR / filename
-
-    if full_path.exists():
-        return None  # уже есть (не должно быть, но на всякий)
-
-    now = datetime.now().strftime("%Y-%m-%d %H:%M")
-    playtime_hours = round(game.playtime_forever / 60, 1)
-    last_played_str = ""
-    if game.rtime_last_played > 0:
-        last_played_str = datetime.fromtimestamp(game.rtime_last_played).strftime('%Y-%m-%d')
-
-    # Title в кавычках если содержит спецсимволы YAML (:, -, # и т.п.)
-    title_escaped = game.name
-    # Кавычки нужны при : (key-value разделитель) и & (anchor/alias в YAML)
-    if ':' in title_escaped or '&' in title_escaped:
-        title_escaped = f'"{title_escaped}"'
-
-    lines = [
-        "---",
-        f"created: {now}",
-        "updated:",
-        "type: Game",
-        "draft: true",
-        f"title: {title_escaped}",
-        "aliases:",
-        "category:",
-        "  - games",
-        f"playtime: {playtime_hours}",
-        f"last_played: {last_played_str}",
-    ]
-
-    # positive/negative из SteamSpy если есть
-    if details and (details.positive or details.negative):
-        lines.append(f"positive: {details.positive}")
-        lines.append(f"negative: {details.negative}")
-
-    # release_date — нормализуем к YYYY-MM-DD
-    if details and details.release_date:
-        normalized = normalize_release_date(details.release_date)
-        lines.append(f"release_date: {normalized}")
-
-    # genre — с большой буквы, перечислением как в существующих файлах
-    if details and details.genre:
-        lines.append("genre:")
-        for g in details.genre:
-            lines.append(f"  - {g}")
-
-    # tags — первые 10 нормализованных
-    if details and details.tags:
-        lines.append("tags:")
-        for t in details.tags[:10]:
-            lines.append(f"  - {t}")
-
-    # Ручные поля (заполняются позже)
-    lines.extend([
-        "game_status:",
-        "rating:",
-        "platform:",
-    ])
-
-    # cover + steamId
-    lines.append(f"cover: /static/games/covers/{game.app_id}.jpg")
-    lines.append(f"steamId: {game.app_id}")
-    lines.append("---")
-    lines.append("")
-    lines.append("## Описание")
-    if details and details.short_description:
-        lines.append(details.short_description)
-    lines.append("")
-
-    content = "\n".join(lines)
-    full_path.write_text(content, encoding="utf-8")
-    return full_path
-
-
-# ── Git ─────────────────────────────────────────────────────────
+# ── Git ──
 def git_commit_push(repo_dir: Path, message: str) -> bool:
     """git add. True если есть изменения в staging."""
     subprocess.run(["git", "add", "."], cwd=repo_dir, check=True)
@@ -519,19 +303,29 @@ def _notify(title: str, message: str) -> None:
 
 
 # ── Main ────────────────────────────────────────────────────────
-def build_steamid_index(games_dir: Path) -> dict[str, Path]:
-    """Построить индекс steamId → путь к файлу за один проход."""
-    index = {}
-    for path in games_dir.glob("*.md"):
+def collect_updatable_notes(games_dir: Path) -> list[tuple[Path, str]]:
+    """Собрать заметки для обновления: draft: false + непустой steamId.
+
+    Возвращает список (путь, steamId) в порядке обхода директории.
+    """
+    notes = []
+    for path in sorted(games_dir.glob("*.md")):
         fm = parse_frontmatter(path)
-        if fm and fm.get("steamId"):
-            index[fm["steamId"]] = path
-    return index
+        if not fm:
+            continue
+        if fm.get("draft") != "false":
+            continue
+        steam_id = fm.get("steamId", "")
+        if not steam_id:
+            continue
+        notes.append((path, steam_id))
+    return notes
 
 
 def main():
     updated_files = []
-    created_files = []
+    spy_error_count = 0
+    missing_in_library = 0
 
     # ── Git pull: подтянуть ручные данные с сервера/ПК ──
     repo_dir = GAMES_DIR.parent.parent  # content/games → repo root
@@ -547,135 +341,89 @@ def main():
     print(f"Git pull: {pull_result.stdout.strip().splitlines()[-1] if pull_result.stdout else 'up-to-date'}")
 
     _notify("GameNotesSync — старт", "Синхронизация начата")
+
+    # ── GetOwnedGames → lookup-карта ──
     print(f"Загрузка игр для Steam ID {STEAM_ID}...")
     games = get_owned_games(STEAM_ID)
-    if not games:
-        print("Не удалось получить список игр. Выход.")
-        return
+    library = {g.app_id: g for g in games}
+    print(f"Получено {len(library)} записей из API.\n")
 
-    print(f"Получено {len(games)} записей из API.")
+    # ── Собираем заметки ──
+    print("Сбор заметок для обновления...")
+    notes = collect_updatable_notes(GAMES_DIR)
+    print(f"Заметок к обновлению: {len(notes)}\n")
 
-    # Фильтруем: только игры, не DLC/утилиты, с реальной игрой
-    eligible = [g for g in games if g.is_game and g.has_played]
-    print(f"Подходящих игр (после фильтрации): {len(eligible)}")
+    for i, (note_path, steam_id) in enumerate(notes):
+        app_id = int(steam_id)
+        counter = f"  [{i+1}/{len(notes)}]"
+        game = library.get(app_id)
+        title = note_path.stem
+        print(f"{counter} {title} (steamId: {steam_id})")
 
-    # Further filter по playtime
-    eligible = [g for g in eligible if g.playtime_forever >= MIN_PLAYTIME_MINUTES]
-    print(f"С playtime >= {MIN_PLAYTIME_MINUTES} мин: {len(eligible)}\n")
-
-    store_error_count = 0
-    spy_error_count = 0
-
-    # Строим индекс steamId → Path один раз
-    print("Построение индекса заметок...")
-    steamid_index = build_steamid_index(GAMES_DIR)
-    print(f"Индекс: {len(steamid_index)} заметок\n")
-
-    for i, game in enumerate(eligible):
-        counter = f"  [{i+1}/{len(eligible)}]"
-        print(f"{counter} {game.name}")
-        
         status_parts = []
-        note_path = steamid_index.get(str(game.app_id))
+        data_updates = {}
 
-        if note_path:
-            # === ОБНОВЛЕНИЕ существующей заметки ===
-            data_updates = {
-                "playtime": str(round(game.playtime_forever / 60, 1)),
-                "last_played": datetime.fromtimestamp(game.rtime_last_played).strftime('%Y-%m-%d'),
-            }
+        # playtime / last_played — только если игра есть в библиотеке
+        if game:
+            data_updates["playtime"] = str(round(game.playtime_forever / 60, 1))
+            data_updates["last_played"] = datetime.fromtimestamp(game.rtime_last_played).strftime('%Y-%m-%d')
+        else:
+            missing_in_library += 1
+            status_parts.insert(0, "нет в библиотеке")
 
-            # Получаем оценки из SteamSpy (не трогаем теги при обновлении!)
-            spy_details = get_steamspy_details(game.app_id, counter)
-            if spy_details is None:
-                spy_error_count += 1
-                status_parts.insert(0, "steamspy: проблема")
-            else:
-                data_updates["positive"] = str(spy_details.positive)
-                data_updates["negative"] = str(spy_details.negative)
+        # positive/negative из SteamSpy
+        spy_details = get_steamspy_details(app_id, counter)
+        if spy_details is None:
+            spy_error_count += 1
+            status_parts.insert(0, "steamspy: проблема")
+        else:
+            data_updates["positive"] = str(spy_details.positive)
+            data_updates["negative"] = str(spy_details.negative)
 
-            # Обновляем данные (без updated timestamp!)
+        # Обновляем данные
+        if data_updates:
             changed = update_frontmatter(note_path, data_updates)
-            
             if changed:
-                # Данные изменились — добавляем updated timestamp и записываем файл
                 ts_line = f"updated: {datetime.now().strftime('%Y-%m-%dT%H:%M')}"
                 text = note_path.read_text(encoding="utf-8")
-                # Заменяем строку updated в frontmatter
                 text = re.sub(r"^updated:.*$", ts_line, text, count=1, flags=re.M)
                 note_path.write_text(text, encoding="utf-8")
-                
                 updated_files.append(str(note_path))
                 status_parts.insert(0, "обновлён")
 
-            # Проверяем наличие обложки (даже если нет изменений в frontmatter)
-            cover_status, _ = download_cover(game.app_id)
-            if cover_status in ("ok", "missing", "error"):
-                status_parts.append(f"cover: {cover_status}")
-            
-        else:
-            # === СОЗДАНИЕ новой заметки ===
-            store_details = get_game_description(game.app_id, counter)
-            
-            if store_details is None:
-                store_error_count += 1
-                status_parts.append("Store: ошибка — пропуск")
-            else:
-                spy_details = get_steamspy_details(game.app_id, counter)
-                
-                if spy_details is None:
-                    spy_error_count += 1
-                    status_parts.insert(0, "steamspy: проблема")
-
-                # Объединяем данные (жанры из SteamSpy, описание/дата из Store API)
-                merged = GameDetails(
-                    short_description=store_details.short_description,
-                    release_date=store_details.release_date,
-                    genre=spy_details.genre if spy_details and spy_details.genre else None,
-                    tags=spy_details.tags if spy_details and spy_details.tags else None,
-                    positive=spy_details.positive if spy_details else 0,
-                    negative=spy_details.negative if spy_details else 0,
-                )
-
-                new_path = create_note(game, merged)
-                if new_path:
-                    created_files.append(str(new_path))
-                    steamid_index[str(game.app_id)] = new_path  # обновляем кэш
-                    # Скачиваем обложку если ещё нет
-                    cover_status, _ = download_cover(game.app_id)
-                    if cover_status in ("ok", "missing", "error"):
-                        status_parts.append(f"cover: {cover_status}")
-                    status_parts.insert(0, "создан")
+        # Обложка
+        cover_status, _ = download_cover(app_id)
+        if cover_status in ("ok", "missing", "error"):
+            status_parts.append(f"cover: {cover_status}")
 
         print(f"{counter} → {', '.join(status_parts) if status_parts else 'без изменений'}")
 
-        # Задержка между запросами — как в .NET проекте (3 секунды)
-        if i < len(eligible) - 1:
+        if i < len(notes) - 1:
             time.sleep(REQUEST_DELAY)
 
     # Итоговая сводка
-    total_changes = len(updated_files) + len(created_files)
+    total_changes = len(updated_files)
     print(f"\n{'='*50}")
-    print(f"Обновлено: {len(updated_files)}, создано: {len(created_files)}")
-    
-    if store_error_count > 0 or spy_error_count > 0:
-        print(f"Ошибок Store API: {store_error_count}, SteamSpy: {spy_error_count}")
+    print(f"Обновлено: {total_changes}")
+    if spy_error_count > 0:
+        print(f"Ошибок SteamSpy: {spy_error_count}")
+    if missing_in_library > 0:
+        print(f"Не найдено в библиотеке: {missing_in_library}")
 
     if total_changes > 0:
-        changes = updated_files + created_files
-        repo_dir = GAMES_DIR.parent.parent  # content/games → repo root
-        committed = git_commit_push(repo_dir, f"chore(games): обновлено {len(updated_files)}, создано {len(created_files)} заметок")
+        committed = git_commit_push(repo_dir, f"chore(games): обновлено {total_changes} заметок")
         if committed:
             print("Git: закоммичено и отправлено.")
         else:
-            print(f"Git: {len(changes)} файлов в staging.")
+            print(f"Git: {total_changes} файлов в staging.")
     else:
         print("\nИзменений нет.")
 
-    # ── Нотификация о завершении ──
-    summary_lines = [f"Обновлено: {len(updated_files)}, создано: {len(created_files)}"]
-    if store_error_count > 0 or spy_error_count > 0:
-        summary_lines.append(f"Ошибок Store API: {store_error_count}, SteamSpy: {spy_error_count}")
+    summary_lines = [f"Обновлено: {total_changes}"]
+    if spy_error_count > 0:
+        summary_lines.append(f"Ошибок SteamSpy: {spy_error_count}")
+    if missing_in_library > 0:
+        summary_lines.append(f"Не найдено в библиотеке: {missing_in_library}")
     _notify("GameNotesSync — готово", "\n".join(summary_lines))
 
 
