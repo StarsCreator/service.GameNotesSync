@@ -1,5 +1,5 @@
 [project]
-name = "services-game-notes-sync"
+name = "service-game-notes-sync"
 version = "0.1.0"
 description = "Синхронизация заметок об играх на основе данных Steam API"
 requires-python = ">=3.12"

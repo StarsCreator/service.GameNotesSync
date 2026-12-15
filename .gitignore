@@ -6,5 +6,5 @@ sync.log
 
 .env
 .venv/
-src/services_game_notes_sync.egg-info/
+src/service_game_notes_sync.egg-info/
 AGENTS.md

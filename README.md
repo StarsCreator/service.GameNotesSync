@@ -20,7 +20,7 @@ git pull --rebase origin main          # актуализация репо пе�
 ## Структура репозитория
 
 ```
-services.GameNotesSync/
+service.GameNotesSync/
 ├── src/updater.py                # основной скрипт (~426 строк)
 ├── tests/test_updater.py         # unit-тесты (DTO, frontmatter)
 ├── tests/test_updater_extended.py# тесты обложек, SteamSpy, notify
