@@ -2,7 +2,7 @@
 
 Python-скрипт обновления заметок об играх на основе данных Steam API. Читает список игр из аккаунта и для существующих markdown-заметок (репо сайта `mrlionalex.github.io`) обновляет playtime, last_played и рейтинг, скачивает обложки и коммитит изменения через git.
 
-Архитектура **update-only**: один проход по опубликованным заметкам (`draft: false`), без создания новых — создание заметок остаётся ручным.
+Архитектура **update-only**: один проход по опубликованным заметкам (`draft: false`), без создания новых.
 
 ## Что делает
 
@@ -96,31 +96,12 @@ Unit-тесты покрывают компоненты, которые не т�
 env -u PIP_TARGET -u PYTHONPATH .venv/bin/python -m pytest tests/ -q
 ```
 
-## Запуск по systemd (MiTV)
-
-На домашнем сервере MiTV (`192.168.1.77`) синк крутится по user-таймеру:
-
-| Юнит | Путь | Назначение |
-|---|---|---|
-| `game-notes-sync.service` | `~/.config/systemd/user/` | oneshot, `-u` для unbuffered вывода в journal |
-| `game-notes-sync.timer` | `~/.config/systemd/user/` | `OnCalendar=*-*-* 04:00:00`, `Persistent=true` |
-
-```bash
-# Ручной запуск (blocking)
-systemctl --user start game-notes-sync.service
-
-# Журнал сервиса по SSH
-ssh alex@192.168.1.77 journalctl --user -u game-notes-sync.service -f
-```
-
-> `.service` ничего не знает о коде — он только вызывает интерпретатор со скриптом, поэтому `git pull` подхватывает новую версию автоматически, без `daemon-reload`.
-
 ## API endpoints
 
 | Endpoint | Что получает |
 |---|---|
 | `GetOwnedGames/v0001` | Список игр и игровое время (playtime) |
-| SteamSpy `appdetails` | Рейтинг: positive/negative отзывов |
+| SteamSpy `appdetails` | Рейтинг положительных и негативных отзывов |
 | Steam CDN (`cdn.akamai.steamstatic.com`) | Обложки `{app_id}.jpg` |
 
 ## Лицензия
