@@ -198,7 +198,8 @@ def download_cover(app_id: int) -> tuple[str, Path | None]:
     if cover_path.exists() and cover_path.stat().st_size > 0:
         return "exists", None
 
-    url = f"https://cdn.akamai.steamstatic.com/steam/apps/{app_id}/library_600x900.jpg"
+    # url = f"https://cdn.akamai.steamstatic.com/steam/apps/{app_id}/library_600x900.jpg"
+    url = f"https://shared.steamstatic.com/store_item_assets/steam/apps/{app_id}/library_600x900_2x.jpg"
 
     try:
         resp = SESSION.get(url, timeout=30)
@@ -289,6 +290,53 @@ def git_commit_push(repo_dir: Path, message: str) -> bool:
 
 
 
+def wait_for_network(host: str = "github.com", timeout: int = 180) -> bool:
+    """Ждать, пока DNS начнёт резолвить host.
+
+    Нужно для автозапуска по таймеру: при загрузке systemd поднимает юнит
+    раньше, чем появляется сеть/DNS (Persistent=true догоняет пропущенный запуск).
+    """
+    started = time.monotonic()
+    attempt = 0
+    while True:
+        try:
+            _original_getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+            if attempt:
+                print(f"Сеть готова (ожидание {time.monotonic() - started:.0f} c)")
+            return True
+        except OSError:
+            attempt += 1
+            if time.monotonic() - started >= timeout:
+                print(f"Сеть не готова за {timeout} c (DNS не резолвит {host})")
+                return False
+            time.sleep(min(attempt * 2, 10))
+
+
+def git_pull(repo_dir: Path, attempts: int = 3, timeout: int = 30) -> tuple[bool, str]:
+    """git pull --rebase --autostash с повторами. Возвращает (ok, вывод/ошибка).
+
+    --autostash: не падать, если в рабочем дереве остались незакоммиченные
+    правки (был случай 20.12: «У вас есть непроиндексированные изменения»).
+    """
+    last_err = ""
+    for i in range(1, attempts + 1):
+        try:
+            result = subprocess.run(
+                ["git", "pull", "--rebase", "--autostash", "origin", "main"],
+                cwd=repo_dir, capture_output=True, text=True, timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            last_err = f"git pull таймаут ({timeout} c)"
+        else:
+            if result.returncode == 0:
+                return True, result.stdout.strip()
+            last_err = result.stderr.strip() or result.stdout.strip()
+        if i < attempts:
+            print(f"Git pull не удался (попытка {i}/{attempts}), повтор через 10 c:\n{last_err}")
+            time.sleep(10)
+    return False, last_err
+
+
 def _notify(title: str, message: str) -> None:
     """Отправить системное уведомление через notify-send."""
     try:
@@ -329,16 +377,15 @@ def main():
 
     # ── Git pull: подтянуть ручные данные с сервера/ПК ──
     repo_dir = GAMES_DIR.parent.parent  # content/games → repo root
+    print("Git: ожидание сети...")
+    wait_for_network(timeout=180)
     print("Git: подтягивание актуальных данных...")
-    pull_result = subprocess.run(
-        ["git", "pull", "--rebase", "origin", "main"],
-        cwd=repo_dir, capture_output=True, text=True, timeout=30,
-    )
-    if pull_result.returncode != 0:
-        print(f"Git pull failed:\n{pull_result.stderr.strip()}")
-        _notify("GameNotesSync — ошибка", f"git pull не прошёл:\n{pull_result.stderr.strip()[:200]}")
+    ok, pull_out = git_pull(repo_dir)
+    if not ok:
+        print(f"Git pull failed:\n{pull_out}")
+        _notify("GameNotesSync — ошибка", f"git pull не прошёл:\n{pull_out[:200]}")
         sys.exit(1)
-    print(f"Git pull: {pull_result.stdout.strip().splitlines()[-1] if pull_result.stdout else 'up-to-date'}")
+    print(f"Git pull: {pull_out.splitlines()[-1] if pull_out else 'up-to-date'}")
 
     _notify("GameNotesSync — старт", "Синхронизация начата")
 
