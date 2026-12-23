@@ -160,12 +160,20 @@ def get_owned_games(steam_id: str) -> list[SteamGame]:
     ]
 
 
+SPY_TIMEOUT = 15
+
+
 def get_steamspy_details(app_id: int, counter: str = "") -> GameDetails | None:
-    """SteamSpy — positive/negative."""
+    """SteamSpy — positive/negative.
+
+    Connection: close обязателен: keep-alive соединение до SteamSpy на пути MiTV
+    после ~6 запросов перестаёт отвечать и висит до таймаута (проверено:
+    каждый 6-й запрос = 60 с, затем retry успешен). Новое соединение — ~0.65 с.
+    """
     url = f"https://steamspy.com/api.php?request=appdetails&appid={app_id}"
 
     try:
-        resp = SESSION.get(url, timeout=60)
+        resp = SESSION.get(url, timeout=SPY_TIMEOUT, headers={"Connection": "close"})
         resp.raise_for_status()
     except requests.exceptions.RequestException:
         print(f"{counter} Spy: error")
